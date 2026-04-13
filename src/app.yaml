@@ -1,0 +1,17 @@
+command:
+  - "streamlit"
+  - "run"
+  - "app.py"
+
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+
+  - name: HR_TOKEN
+    valueFrom: hr-token
+
+  - name: FINANCE_TOKEN
+    valueFrom: finance-token
+
+  - name: OPS_TOKEN
+    valueFrom: ops-token
