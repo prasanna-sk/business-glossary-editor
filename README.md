@@ -74,7 +74,7 @@ This single command does everything end-to-end:
 3. Generates PATs for each SP
 4. Creates demo schemas, tables, sample data, tags, and grants
 5. Updates `databricks.yml` with your app name
-6. Deploys the app (bundle deploy + app start + source deploy)
+6. Deploys the app
 
 **Option A — With a workspace URL (no prior setup needed):**
 
@@ -99,7 +99,7 @@ This creates a CLI profile automatically and opens your browser for OAuth login.
 | `--catalog` | No | `psk` | Unity Catalog catalog for demo schemas (must already exist) |
 | `--app-name` | No | `business-glossary-editor` | Name for the Databricks App |
 
-> **Catalog note:** The default catalog is `psk`. If your workspace uses a different catalog, pass `--catalog <your-catalog>`. The catalog must already exist — bootstrap creates schemas inside it but does not create the catalog itself. The app itself has no hardcoded catalog — it discovers everything dynamically via `owning_domain` tags.
+> **Catalog note:** The catalog must already exist — bootstrap creates schemas inside it but does not create the catalog itself. The app itself has no hardcoded catalog — it discovers everything dynamically via `owning_domain` tags.
 
 **Examples:**
 
@@ -138,7 +138,7 @@ databricks bundle destroy --profile <your-profile>
 
 Run from the repo root. This deletes the **app only** and the uploaded workspace files. It does NOT delete the SQL warehouse, demo schemas/tables, service principals, or groups — those were created by `bootstrap.sh` and need to be cleaned up manually if desired.
 
-### 6. Run locally (optional)
+### 5. Run locally (optional)
 
 ```bash
 cd src
@@ -148,10 +148,77 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Note: If behind a corporate proxy for PyPI, configure pip first:
-```bash
-pip config set global.index-url https://pypi-proxy.dev.databricks.com/simple
+## Adapting to Your Environment
+
+The demo ships with 3 personas (HR, Finance, Ops) and sample data. To use this with your own catalogs, schemas, roles, and data:
+
+### Use your own catalog and tables
+
+The app discovers tables **dynamically** — it queries `information_schema.table_tags` for tables tagged with the persona's `owning_domain` value. No tables are hardcoded. To onboard your own tables:
+
+```sql
+-- Tag any table so the app can discover it
+ALTER TABLE your_catalog.your_schema.your_table
+  SET TAGS ('owning_domain' = 'finance');
 ```
+
+That's it. Any table with an `owning_domain` tag matching a persona's `owning_domain_tag` value will appear in that persona's view, as long as the persona's service principal has `SELECT` access.
+
+### Bring your own roles and service principals
+
+The app uses service principals (SPs) to enforce per-persona access. Each persona in `src/app.py` maps to one SP. To use your own:
+
+1. **Create your SPs and groups** in your workspace (or reuse existing ones)
+2. **Grant UC permissions** to each SP on the schemas it should access:
+   ```sql
+   GRANT USE CATALOG ON CATALOG <catalog> TO `<sp-application-id>`;
+   GRANT USE SCHEMA ON SCHEMA <catalog>.<schema> TO `<sp-application-id>`;
+   GRANT SELECT, MODIFY ON SCHEMA <catalog>.<schema> TO `<sp-application-id>`;
+   GRANT APPLY TAG ON SCHEMA <catalog>.<schema> TO `<sp-application-id>`;
+   ```
+3. **Update the `PERSONAS` dict** in `src/app.py` — each entry needs:
+
+   | Field | Description |
+   |-------|-------------|
+   | `token_env` | Environment variable name for the SP's PAT (stored as a Databricks secret) |
+   | `group` | Group name (for display/audit purposes) |
+   | `domain` | Human-readable domain label shown in the UI |
+   | `owning_domain_tag` | Value to match against the `owning_domain` tag on tables |
+
+4. **Store SP tokens as secrets** and configure them as app resources (see bootstrap.sh steps 5-6 for the pattern)
+
+You can add more than 3 personas — just add entries to the `PERSONAS` dict.
+
+### Change the audit table location
+
+The audit trail writes to `psk.business_glossary_audit.change_log` by default. To use your own catalog:
+
+1. Create the audit schema and table in your catalog (the app auto-creates the table on first write if the schema exists)
+2. Update `AUDIT_TABLE` in `src/app.py` (line 347):
+   ```python
+   AUDIT_TABLE = "your_catalog.business_glossary_audit.change_log"
+   ```
+3. Grant each SP `USE SCHEMA` + `SELECT, MODIFY` on the audit schema
+
+### Change the governed tag prefix
+
+Tags prefixed with `gov_` are treated as read-only (governance-controlled) in the UI. If your organization uses a different prefix:
+
+Update `GOV_TAG_PREFIX` in `src/app.py`:
+```python
+GOV_TAG_PREFIX = "gov_"  # change to match your convention
+```
+
+### Summary of what to customize
+
+| What | Where | Default | Notes |
+|------|-------|---------|-------|
+| Catalog | `bootstrap.sh --catalog` | `psk` | Only used for demo data setup; app discovers dynamically |
+| App name | `bootstrap.sh --app-name` | `business-glossary-editor` | Also updates `databricks.yml` |
+| Personas / SPs | `src/app.py` `PERSONAS` dict | 3 demo personas | Add/remove/rename as needed |
+| Audit table | `src/app.py` `AUDIT_TABLE` | `psk.business_glossary_audit.change_log` | Change catalog prefix |
+| Governed tag prefix | `src/app.py` `GOV_TAG_PREFIX` | `gov_` | Read-only tags in the UI |
+| Tables to manage | Tag your tables | Demo tables | `ALTER TABLE ... SET TAGS ('owning_domain' = '...')` |
 
 ## Demo Data
 
@@ -191,13 +258,13 @@ Plus audit schema access for all SPs.
 ```
 business-glossary-editor/
 ├── databricks.yml          # DABs config for deployment
+├── deploy.sh               # Redeploy after code changes
 ├── README.md
 ├── src/
 │   ├── app.py              # Main Streamlit app
 │   ├── app.yaml            # Databricks App manifest
 │   └── requirements.txt    # Python dependencies
 └── setup/
-    ├── bootstrap.sh         # One-time setup: demo data + grants
-    ├── setup_demo.sql       # Schema/table/tag creation SQL
-    └── setup_demo.sh        # Alternative: SQL-only setup
+    ├── bootstrap.sh         # One-time setup: warehouse, SPs, demo data, deploy
+    └── setup_demo.sql       # Schema/table/tag creation SQL (used by bootstrap)
 ```
